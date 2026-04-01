@@ -1,0 +1,2 @@
+javac -d out src/Main.java 
+jar cfm andriis-bot.jar manifest.txt -C out/ .
