@@ -1,2 +1,18 @@
-javac -d out src/Main.java 
-jar cfm andriis-bot.jar manifest.txt -C out/ .
+#!/bin/bash
+
+if [ -z "$1" ]; then
+  JAR_NAME="andriis-bot.jar"
+else
+  JAR_NAME="$1.jar"
+fi
+
+javac -d out src/Main.java
+
+if [ $? -ne 0 ]; then
+  echo "Compilation failed"
+  exit 1
+fi
+
+jar cfm "$JAR_NAME" manifest.txt -C out/ .
+
+echo "JAR created: $JAR_NAME"
