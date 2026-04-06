@@ -1,4 +1,3 @@
-//TODO: handle summary and live bets adjusting.
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.HashMap;
@@ -6,24 +5,54 @@ import java.util.Map;
 
 public class Main {
     static Integer pointsTotal = 0;
-    static Integer credits;
-    static String category;
+    static Integer winsTotal = 0;
+    static Integer winsBeforeSummary = 0;
+    static Integer credits = 10000000;
+    static String category = "Sports";
+    static float value_creditsRatio = 6f; //Starting point TODO
+    static Integer lastBid;
+    static float lastAdj;
+
+    //quick access to what matters most. Loses not in my category barely matter since others value them much more
     static boolean ourCategory = false;
-    static float valueCredits_ratio = 8f; //Target
+
+    // Initially this was a HashMap of Hashmaps, but this was the only way to standardize it somehow
+    static HashMap<String, float[]> coefs = new HashMap<>(Map.of(
+        "video.viewCount", new float[] {3.29f,4.08f,7.87f,9.10f,2.65f,7.48f,0.03f},
+        "video.category", new float[] {17.51f},
+        "video.commentCount", new float[] {0.55f, 1.09f, 3.73f, 6.37f, 9.94f, 13.52f, 17.33f, 21.14f}, //Starts with 0.015, step 0.005
+        "viewer.subscribed", new float[] {2.57f},
+        "viewer.age", new float[]{1.24f, 1.17f, 1.26f, 0.25f, 0.45f},
+        "viewer.gender", new float[] {1.11f},
+        "viewer.interests", new float[] {2.49f, 1.67f, 1.55f}
+    ));
+
+    //This keeps how many of which attributes we meet until we get a summary. Will adjust coefs based on this  
+    static HashMap<String, int[]> zeroedAttributes = new HashMap<>(Map.of(
+        "video.viewCount", new int[] {0, 0, 0, 0, 0, 0, 0},
+        "video.category", new int[] {0},
+        "video.commentCount", new int[] {0, 0, 0, 0, 0, 0, 0, 0}, //Starts with 0.015, step 0.005
+        "viewer.subscribed", new int[] {0},
+        "viewer.age", new int[] {0, 0, 0, 0, 0},
+        "viewer.gender", new int[]{0},
+        "viewer.interests", new int[] {0, 0, 0}
+    ));
+    static HashMap <String, int[]> attributes = zeroedAttributes;
+    // I will save the attributes' state to save time and apply it if I win the bid
+    static HashMap <String, int[]> futureAttributes = zeroedAttributes;
 
     public static void main(String[] args) throws Throwable {
-        category = "Sports";
         System.out.println(category);
-        credits = 10000000;
         if (args.length > 0) {
             credits = (int)(Integer.parseInt(args[0]));
         }
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in));
-        HashMap<String, String> values = new HashMap<String, String>();
+        HashMap<String, String> values;
         while (credits > 0){
             values = getInput(reader);
             if (values == null) continue;
             Integer[] bid = calculateBid(values);
+            System.out.printf("%d %d\n", bid[0], bid[1]);
         }
     }
 
@@ -38,11 +67,17 @@ public class Main {
                 return null;
             }
             if (inp.substring(0, 1).equals("W")){
-                String cost = inp.substring(2);
-                credits -= (int)Integer.parseInt(cost);
+                Integer cost = (int)Integer.parseInt(inp.substring(2));
+                credits -= cost;
+                attributes = futureAttributes;
+                winsBeforeSummary += 1;
+                System.err.printf("Spent: %d\n", cost);
+                adjustGreedy(cost);
                 return null;
             }
             if (inp.substring(0, 1).equals("L")){
+                if (ourCategory) System.err.println("Our category");
+                adjustGreedy();
                 return null;
             }
             HashMap<String, String> values = new HashMap<>();
@@ -55,9 +90,45 @@ public class Main {
             return values;
     }
 
-    private static void handleSummary(int points, int credits){ // Figure out how coeficients will be adjusted. Maybe a hashmap that would 
+    //There has to be a better way to do this. That said I have no idea what it is and hope that amount of data will be big enough for this to work.
+    private static void handleSummary(int points, int creditsSpent){
+        if (winsBeforeSummary == 0 && creditsSpent == 0) {
+            return;
+        }
+        if (pointsTotal == 0 && winsTotal == 0) {
+            pointsTotal = points;
+            winsTotal = winsBeforeSummary;
+            winsBeforeSummary = 0;
+            attributes = zeroedAttributes;
+            futureAttributes = zeroedAttributes;
+            return;
+        }
+
+        float diff = ((float)(points) / (float)(winsBeforeSummary)) - ((float)(pointsTotal) / (float)(winsTotal));
+        float splitInto = 7.0f;
+        HashMap <String, Integer> attributesSummed = new HashMap<>();
+        for (String i : attributes.keySet()){
+            int sum = 0;
+            for (int j : attributes.get(i)){
+                sum += j;       
+            }
+            attributesSummed.put(i, sum);
+            if (sum == 0) splitInto -= 1f;
+        }
+        //Distribute gained points
+        for (String i : attributes.keySet()){
+            int sum = attributesSummed.get(i);
+            if (sum == 0) continue; //if only useless attributes were in play
+            for (int j=0; j < attributes.get(i).length; j++){
+                coefs.get(i)[j] += diff / splitInto / (float) sum * (float)(j);
+            }
+        }
         pointsTotal += points;
-        System.err.println(String.format("%d; %d", points, credits));
+        winsTotal += winsBeforeSummary;
+
+        winsBeforeSummary = 0;
+        attributes = zeroedAttributes;
+        futureAttributes = zeroedAttributes;
         return;
     }
 
@@ -65,73 +136,104 @@ public class Main {
         Integer[] res = new Integer[2];
         res[0] = 0;
         res[1] = 1;
-        Float points = 8f;
+        Float points = 0f;
+        futureAttributes = attributes;
         
         // video.viewCount
         Integer val = (int)(Integer.parseInt(values.get("video.viewCount")));
-        if (val < 10000) points += 0.25f;
-        else if (val < 100000) points += 1.04f;
-        else if (val < 500000) points += 4.83f;
-        else if (val < 2000000) points += 6.06f;
-        else if (val < 8000000) points += -0.39f;
-        else if (val < 25000000) points += 4.44f;
-        else if (val < 97000000) points += -3.04f;
+        if (val < 10000) {
+            futureAttributes.get("video.viewCount")[0] += 1;
+            points += ((float[]) coefs.get("video.viewCount"))[0];
+        }
+        else if (val < 100000) {
+            futureAttributes.get("video.viewCount")[1] += 1;
+            points += ((float[]) coefs.get("video.viewCount"))[1];
+        }
+        else if (val < 500000) {
+            futureAttributes.get("video.viewCount")[2] += 1;
+            points += ((float[]) coefs.get("video.viewCount"))[2];
+        }
+        else if (val < 2000000) {
+            futureAttributes.get("video.viewCount")[3] += 1;
+            points += ((float[]) coefs.get("video.viewCount"))[3];
+        }
+        else if (val < 8000000) ; // There should be a better way than to ignore the values that are 0 from initial data but I do not see it
+        else if (val < 25000000) {
+            futureAttributes.get("video.viewCount")[4] += 1;
+            points += ((float[]) coefs.get("video.viewCount"))[4];
+        }
+        else if (val < 97000000) {
+            futureAttributes.get("video.viewCount")[5] += 1;
+            points += ((float[]) coefs.get("video.viewCount"))[5];
+        }
         
         //video.category
         if (values.get("video.category").equals(category)) {
-            points += 15.58f;
+            ((int[]) (futureAttributes.get("video.category")))[0] += 1;
+            points += coefs.get("video.category")[0];
             ourCategory = true;
         }
-        else points += -1.93f;
 
         //video.commentCount
-        Float val2 = (float)(val) / (float)(Integer.parseInt(values.get("video.commentCount")));
-        if (val2 < 0.01f) points += -2.15f;
-        else if (val2 < 0.02f) points += -1.06f;
-        else if (val2 < 0.025f) points += 1.5f;
-        else if (val2 < 0.03f) points += 4.22f;
-        else if (val2 < 0.035f) points += 7.80f;
-        else if (val2 < 0.04f) points += 11.36f;
-        else if (val2 < 0.045f) points += 15.17f;
-        else if (val2 < 0.05f) points += 18.98f;
+        Float val2 = (float)(Integer.parseInt(values.get("video.commentCount")) / (float)(val));
+        if (val2 < 0.01f) ;
+        for (int i=0; i<=7; i++){
+            if (val2 < 0.015f + 0.005*(float)(i)) {
+                futureAttributes.get("video.commentCount")[i] += 1;
+                points += ((float[]) coefs.get("video.commentCount"))[i];
+                break;
+            }
+        }
 
         //viewer.subscribed
-        if (values.get("viewer.subscribed").equals("Y")) points += 2.42f;
-        else points += -0.15f;
+        if (values.get("viewer.subscribed").equals("Y")){
+            futureAttributes.get("viewer.subscribed")[0] += 1;
+            points += coefs.get("viewer.subscribed")[0];
+        }
 
         //viewer.age
-        Map<String, Float> agePoints = Map.of(
-            "13-17", 0.38f, "18-24", 0.32f, "25-34", 0.40f,
-            "35-44", -0.60f, "45-54", -0.40f, "55+", -0.86f
+        Map<String, Integer> ageIndexes = Map.of(
+            "13-17", 0, "18-24", 1, "25-34", 2,
+            "35-44", 3, "45-54", 4
         );
-        points += agePoints.getOrDefault(values.get("viewer.age"), 0f);
+        if (!values.get("viewer.age").equals("55+")){
+            futureAttributes.get("viewer.age") [ageIndexes.get(values.get("viewer.age"))] += 1;
+            points += coefs.get("viewer.age") [ageIndexes.get(values.get("viewer.age"))];
+        }
 
         //viewer.gender
-        if (values.get("viewer.gender").equals("F")) points += 0.56f;
-        else points += -0.55f;
+        if (values.get("viewer.gender").equals("F")){
+            futureAttributes.get("viewer.gender")[0] += 1;
+            points += coefs.get("viewer.gender")[0];
+        }
 
         //viewer.interests
         String[] val3 = values.get("viewer.interests").split(";");
-        points += -0.36f; // Assume our category not in viewer.interests
         for (int i=0; i<val3.length; i++){
           if (val3[i].equals(category)){
-            points +=  + 0.36f; // Reverse action 3 lines above
-            switch (i){
-                case 0:
-                    points += 2.13f;
-                    break;
-                case 1:
-                    points += 1.31f;
-                    break;
-                case 2:
-                    points += 1.19f;
-                    break;
-            }
-          }  
+            futureAttributes.get("viewer.interests")[i] += 1;
+            points += coefs.get("viewer.interests")[i];
+          }
         }
 
-        //Calculate our bid. For now assume res[0] to be 0. Overspending is not worth the chance of a tied bet. 
-        res[1] = (int)Math.ceil( points / valueCredits_ratio );
+        // I will leave it here on the off chance that we get a theoretically worst offer. And because during testing I noticed that putting 0 0 breaks input chain
+        System.err.printf("points: %f; coef: %f\n", points, value_creditsRatio);
+        res[1] = Math.max((int)Math.ceil( points / value_creditsRatio ), res[1]); 
+        res[1] = Math.min(res[1], credits);
+        lastBid = res[1];
+        res[0] = res[1] / 5;
         return res;
+    }
+
+    // I nearly overspent :( Adjust greedy to between perfect win bet and what I had
+    private static void adjustGreedy(Integer spent){
+        value_creditsRatio = value_creditsRatio * (float)(lastBid) / ((float)(lastBid) / 2 + (float)(spent) / 2);
+        System.err.printf("coef up: %f\n", value_creditsRatio);
+    }
+
+    //Initially I wanted to do something similar here but then I would be limited within boundaries
+    private static void adjustGreedy(){
+        if (ourCategory) value_creditsRatio *= 0.98f;
+        System.err.printf("coef down: %f\n", value_creditsRatio);
     }
 }
